@@ -1,3 +1,5 @@
-# DX-CT511N 调试台依赖
+﻿# DX-CT511N 调试台依赖
 # 串口通信
 pyserial==3.5
+# 内嵌地图（基于 OpenStreetMap）
+tkintermapview==1.29

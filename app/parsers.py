@@ -1,4 +1,4 @@
-"""响应 / URC 解析器。
+﻿"""响应 / URC 解析器。
 
 解析模块返回的 ``+...`` 响应行，结构化供 UI 展示：
 - +GPSST 定位信息（AT+GPSST 主动查询）
@@ -6,9 +6,11 @@
 - +CEREG 网络注册状态
 
 返回 None 表示无法识别/解析失败；所有解析均做容错。
+另含坐标系转换：WGS-84 <-> GCJ-02 <-> BD-09。
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Optional
@@ -178,3 +180,61 @@ def is_ok(line: str) -> bool:
 def is_error(line: str) -> bool:
     u = line.strip().upper()
     return u == "ERROR" or u.startswith("+CME ERROR") or u.startswith("+CMS ERROR")
+
+
+# ---------------------------------------------------------------------- #
+# 坐标系转换：WGS-84 <-> GCJ-02 <-> BD-09
+# ---------------------------------------------------------------------- #
+# 说明：GNSS(+GPSST) 输出 WGS-84。国内地图：
+#   高德/腾讯 = GCJ-02，百度 = BD-09；OpenStreetMap/Google = WGS-84（无需转换）。
+_A = 6378245.0
+_EE = 0.00669342162296594323
+_X_PI = math.pi * 3000.0 / 180.0
+
+
+def _out_of_china(lng: float, lat: float) -> bool:
+    return not (73.66 < lng < 135.05 and 3.86 < lat < 53.55)
+
+
+def _t_lat(x: float, y: float) -> float:
+    ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * math.sqrt(abs(x))
+    ret += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)) * 2.0 / 3.0
+    ret += (160.0 * math.sin(y / 12.0 * math.pi) + 320 * math.sin(y * math.pi / 30.0)) * 2.0 / 3.0
+    return ret
+
+
+def _t_lng(x: float, y: float) -> float:
+    ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * math.sqrt(abs(x))
+    ret += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
+    ret += (20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)) * 2.0 / 3.0
+    ret += (150.0 * math.sin(x / 12.0 * math.pi) + 300.0 * math.sin(x / 30.0 * math.pi)) * 2.0 / 3.0
+    return ret
+
+
+def wgs84_to_gcj02(lng: float, lat: float) -> tuple[float, float]:
+    """WGS-84 -> GCJ-02(高德/腾讯)。国外点原样返回。"""
+    if _out_of_china(lng, lat):
+        return lng, lat
+    dlat = _t_lat(lng - 105.0, lat - 35.0)
+    dlng = _t_lng(lng - 105.0, lat - 35.0)
+    radlat = lat / 180.0 * math.pi
+    magic = math.sin(radlat)
+    magic = 1 - _EE * magic * magic
+    sqrtmagic = math.sqrt(magic)
+    dlat = (dlat * 180.0) / ((_A * (1 - _EE)) / (magic * sqrtmagic) * math.pi)
+    dlng = (dlng * 180.0) / (_A / sqrtmagic * math.cos(radlat) * math.pi)
+    return lng + dlng, lat + dlat
+
+
+def gcj02_to_bd09(lng: float, lat: float) -> tuple[float, float]:
+    """GCJ-02 -> BD-09(百度)。"""
+    z = math.sqrt(lng * lng + lat * lat) + 0.00002 * math.sin(lat * _X_PI)
+    theta = math.atan2(lat, lng) + 0.000003 * math.cos(lng * _X_PI)
+    return z * math.cos(theta) + 0.0065, z * math.sin(theta) + 0.006
+
+
+def wgs84_to_bd09(lng: float, lat: float) -> tuple[float, float]:
+    """WGS-84 -> BD-09(百度)。"""
+    g_lng, g_lat = wgs84_to_gcj02(lng, lat)
+    return gcj02_to_bd09(g_lng, g_lat)
